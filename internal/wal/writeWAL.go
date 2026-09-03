@@ -1,17 +1,75 @@
 package wal
 
 import (
-	"log"
+	"fmt"
 	"os"
+	"sync"
+	"time"
 )
 
-func WriteToFile(filename string, data []byte) {
-	f, err := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+const syncInterval = 10 * time.Millisecond
+
+type WAL struct {
+	mu   sync.Mutex
+	file *os.File
+	stop chan struct{}
+	done chan struct{}
+}
+
+func Open(filename string) (*WAL, error) {
+	f, err := os.OpenFile(filename, os.O_RDWR|os.O_APPEND|os.O_CREATE, 0644)
 	if err != nil {
-		log.Fatal(err)
+		return nil, fmt.Errorf("failed to open WAL file: %w", err)
 	}
-	defer f.Close()
-	if _, err := f.Write(data); err != nil {
-		log.Fatal(err)
+	w := &WAL{
+		file: f,
+		stop: make(chan struct{}),
+		done: make(chan struct{}),
 	}
+	go w.syncLoop()
+	return w, nil
+}
+
+func (w *WAL) syncLoop() {
+	ticker := time.NewTicker(syncInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			_ = w.Sync()
+		case <-w.stop:
+			_ = w.Sync()
+			close(w.done)
+			return
+		}
+	}
+}
+
+func (w *WAL) Append(data []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, err := w.file.Write(data); err != nil {
+		return fmt.Errorf("failed to write data to WAL: %w", err)
+	}
+	return nil
+}
+
+func (w *WAL) Sync() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.file.Sync()
+}
+
+func (w *WAL) Close() error {
+	close(w.stop)
+	<-w.done
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.file == nil {
+		return nil
+	}
+	err := w.file.Close()
+	w.file = nil
+	return err
 }

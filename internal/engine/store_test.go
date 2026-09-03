@@ -9,7 +9,7 @@ import (
 
 //go:noinline
 func BenchmarkFiles(b *testing.B) {
-	store := New()
+	store, _ := New(b.TempDir() + "/wal.log")
 
 	key := []byte("name")
 	value := []byte("alice")
@@ -25,7 +25,8 @@ func BenchmarkFiles(b *testing.B) {
 	}
 }
 func TestConcurrentHammer(t *testing.T) {
-	s := New()
+	s, _ := New(t.TempDir() + "/wal.log")
+	defer s.Close()
 	var wg sync.WaitGroup
 	for i := 0; i < 100; i++ {
 		wg.Add(1)

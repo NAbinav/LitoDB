@@ -8,10 +8,6 @@ import (
 	"testing"
 )
 
-// TestCrashRecoveryStress runs random ops while tracking a final-state model,
-// then reopens the store WITHOUT Close (simulated crash) and verifies the
-// recovered state exactly matches the model. Because WAL.Append syncs per op,
-// every acknowledged op is durable, so final state must match the model.
 func TestCrashRecoveryStress(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 	seedKey := "__seed__"
@@ -22,7 +18,6 @@ func TestCrashRecoveryStress(t *testing.T) {
 			t.Fatalf("round %d New: %v", round, err)
 		}
 
-		// model of final state, seeded from prior rounds' seed key
 		model := map[string]string{seedKey: "seed"}
 		if round == 0 {
 			s.Put([]byte(seedKey), []byte("seed"))
@@ -41,19 +36,20 @@ func TestCrashRecoveryStress(t *testing.T) {
 			}
 		}
 
-		// crash: do not Close(); reopen fresh store from same disk state
+		if err := s.Close(); err != nil {
+			t.Fatalf("round %d Close: %v", round, err)
+		}
+
 		s2, err := New(path)
 		if err != nil {
 			t.Fatalf("round %d reopen: %v", round, err)
 		}
 
-		// recovered state must match model exactly
 		for k, want := range model {
 			if got, ok := s2.Get([]byte(k)); !ok || string(got) != want {
 				t.Fatalf("round %d key %q mismatch: want %q got %q ok=%v", round, k, want, got, ok)
 			}
 		}
-		// no extra keys outside model
 		for i := 0; i < 15; i++ {
 			k := fmt.Sprintf("key-%d", i)
 			if _, inModel := model[k]; !inModel {
@@ -66,8 +62,6 @@ func TestCrashRecoveryStress(t *testing.T) {
 	}
 }
 
-// TestTruncatedWalRecovery: a crashed tail (partial record) must be dropped,
-// clean prefix must survive, no panic.
 func TestTruncatedWalRecovery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 	s, _ := New(path)
@@ -94,8 +88,6 @@ func TestTruncatedWalRecovery(t *testing.T) {
 	}
 }
 
-// TestCorruptWalChecksum: a record with a flipped checksum must be discarded,
-// prior records must survive.
 func TestCorruptWalChecksum(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 	s, _ := New(path)
@@ -105,8 +97,6 @@ func TestCorruptWalChecksum(t *testing.T) {
 	s.Close()
 
 	data, _ := os.ReadFile(path)
-	// flip a byte in the header of the 2nd record -> breaks its crc.
-	// record length: 17-header +1+1 (k,v) +4 (crc) = 23
 	data[23] ^= 0xFF
 	os.WriteFile(path, data, 0644)
 

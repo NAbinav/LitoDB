@@ -28,7 +28,6 @@ func main() {
 	key := []byte("k")
 	val := []byte("value-1234567890")
 
-	// writes
 	n := *writes
 	start := time.Now()
 	for i := 0; i < n; i++ {
@@ -37,7 +36,6 @@ func main() {
 	d := time.Since(start)
 	fmt.Printf("write: %d ops in %v = %.0f op/s (%.1f us/op)\n", n, d, float64(n)/d.Seconds(), d.Seconds()*1e6/float64(n))
 
-	// reads
 	n = *reads
 	start = time.Now()
 	for i := 0; i < n; i++ {

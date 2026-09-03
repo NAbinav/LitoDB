@@ -7,13 +7,17 @@ import (
 	"time"
 )
 
-const syncInterval = 10 * time.Millisecond
+const (
+	syncInterval = 10 * time.Millisecond
+	maxBuffer    = 64 * 1024
+)
 
 type WAL struct {
-	mu   sync.Mutex
-	file *os.File
-	stop chan struct{}
-	done chan struct{}
+	mu     sync.Mutex
+	file   *os.File
+	buf    []byte
+	stop   chan struct{}
+	done   chan struct{}
 }
 
 func Open(filename string) (*WAL, error) {
@@ -48,8 +52,9 @@ func (w *WAL) syncLoop() {
 func (w *WAL) Append(data []byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if _, err := w.file.Write(data); err != nil {
-		return fmt.Errorf("failed to write data to WAL: %w", err)
+	w.buf = append(w.buf, data...)
+	if len(w.buf) >= maxBuffer {
+		return w.flushLocked()
 	}
 	return nil
 }
@@ -57,6 +62,17 @@ func (w *WAL) Append(data []byte) error {
 func (w *WAL) Sync() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return w.flushLocked()
+}
+
+func (w *WAL) flushLocked() error {
+	if len(w.buf) == 0 {
+		return nil
+	}
+	if _, err := w.file.Write(w.buf); err != nil {
+		return fmt.Errorf("failed to write data to WAL: %w", err)
+	}
+	w.buf = w.buf[:0]
 	return w.file.Sync()
 }
 

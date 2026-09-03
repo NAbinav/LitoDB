@@ -53,8 +53,6 @@ func (r *Reader) Next() (Record, error) {
 	return rec, nil
 }
 
-// Recover replays the WAL from the start, applying each record via fn.
-// Stops cleanly (ignores) a truncated/corrupt tail, matching recovery rules.
 func (w *WAL) Recover(fn func(Record) error) error {
 	if _, err := w.file.Seek(0, io.SeekStart); err != nil {
 		return err
@@ -66,7 +64,7 @@ func (w *WAL) Recover(fn func(Record) error) error {
 			return nil
 		}
 		if err != nil {
-			return nil // truncated/corrupt tail: stop, keep what we have
+			return nil
 		}
 		if err := fn(rec); err != nil {
 			return err

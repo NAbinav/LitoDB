@@ -13,11 +13,11 @@ const (
 )
 
 type WAL struct {
-	mu     sync.Mutex
-	file   *os.File
-	buf    []byte
-	stop   chan struct{}
-	done   chan struct{}
+	mu   sync.Mutex
+	file *os.File
+	buf  []byte
+	stop chan struct{}
+	done chan struct{}
 }
 
 func Open(filename string) (*WAL, error) {

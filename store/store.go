@@ -31,6 +31,15 @@ func (d *DB) Get(key []byte) ([]byte, error) {
 	return v, nil
 }
 
+func (d *DB) Delete(key []byte) error {
+	d.e.Delete(key)
+	return nil
+}
+
+func (d *DB) Exists(key []byte) bool {
+	return d.e.Exists(key)
+}
+
 func (d *DB) Close() error {
 	return d.e.Close()
 }

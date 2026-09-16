@@ -1,16 +1,23 @@
 package engine
 
 import (
+	"fmt"
+	"path/filepath"
 	"sync"
 
+	"github.com/NAbinav/LitoDB/internal/memtable"
+	"github.com/NAbinav/LitoDB/internal/sstable"
 	"github.com/NAbinav/LitoDB/internal/wal"
 )
 
 type Store struct {
-	mu   sync.RWMutex
-	data map[string][]byte
-	seq  uint64
-	wal  *wal.WAL
+	mu       sync.RWMutex
+	memTable *memtable.MemTable
+	sstables []*sstable.SSTable
+	seq      uint64
+	dir      string
+	wal      *wal.WAL
+	path     string
 }
 
 func New(path string) (*Store, error) {
@@ -19,8 +26,10 @@ func New(path string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{
-		data: make(map[string][]byte),
-		wal:  w,
+		memTable: memtable.New(4 << 20),
+		dir:      filepath.Dir(path),
+		wal:      w,
+		path:     path,
 	}
 	if err := s.replay(); err != nil {
 		w.Close()
@@ -30,59 +39,83 @@ func New(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	for _, t := range s.sstables {
+		t.Close()
+	}
 	return s.wal.Close()
 }
 
 func (s *Store) Put(key, value []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.memTable.Full() {
+		s.flush()
+	}
 	s.seq++
 	walLog := wal.Serialize(s.seq, key, value, wal.OpPut)
 	_ = s.wal.Append(walLog)
-	s.data[string(key)] = append([]byte(nil), value...)
+	s.memTable.Put(key, append([]byte(nil), value...))
 }
 
 func (s *Store) Get(key []byte) ([]byte, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-
-	value, ok := s.data[string(key)]
-	if !ok {
-		return nil, false
+	if v, ok := s.memTable.Get(key); ok {
+		return append([]byte(nil), v...), true
 	}
-
-	return append([]byte(nil), value...), true
+	for i := len(s.sstables) - 1; i >= 0; i-- {
+		if v, ok := s.sstables[i].Get(key); ok {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 func (s *Store) Delete(key []byte) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	_, ok := s.data[string(key)]
-	if !ok {
+	if !s.memTable.Delete(key) {
 		return false
 	}
 	s.seq++
 	walLog := wal.Serialize(s.seq, key, nil, wal.OpDelete)
 	_ = s.wal.Append(walLog)
-
-	delete(s.data, string(key))
-
-	return ok
+	return true
 }
+
 func (s *Store) Exists(key []byte) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	_, ok := s.data[string(key)]
-	return ok
+	if _, ok := s.memTable.Get(key); ok {
+		return true
+	}
+	for i := len(s.sstables) - 1; i >= 0; i-- {
+		if _, ok := s.sstables[i].Get(key); ok {
+			return true
+		}
+	}
+	return false
 }
+
+func (s *Store) flush() {
+	snap := s.memTable.Flush()
+	t, err := sstable.Write(filepath.Join(s.dir, fmt.Sprintf("sstable-%d.sst", s.seq)), snap)
+	if err != nil {
+		s.memTable = memtable.New(4 << 20)
+		return
+	}
+	s.sstables = append(s.sstables, t)
+}
+
 func (s *Store) apply(key, value []byte, op byte) {
 	if op == wal.OpDelete {
-		delete(s.data, string(key))
+		s.memTable.Delete(key)
 	} else {
-		s.data[string(key)] = append([]byte(nil), value...)
+		s.memTable.Put(key, append([]byte(nil), value...))
 	}
 }
+
 func (s *Store) replay() error {
 	var lastSeq uint64
 	err := s.wal.Recover(func(rec wal.Record) error {

@@ -1,6 +1,7 @@
 package sstable
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -71,9 +72,9 @@ func Open(path string) (*SSTable, error) {
 
 func (t *SSTable) Get(key []byte) ([]byte, bool) {
 	i := sort.Search(len(t.keys), func(i int) bool {
-		return string(t.keys[i]) >= string(key)
+		return bytes.Compare(t.keys[i], key) >= 0
 	})
-	if i >= len(t.keys) || string(t.keys[i]) != string(key) {
+	if i >= len(t.keys) || !bytes.Equal(t.keys[i], key) {
 		return nil, false
 	}
 	start := t.offsets[i]

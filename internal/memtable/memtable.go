@@ -19,11 +19,19 @@ func New(maxSize int) *MemTable {
 }
 
 func (m *MemTable) Put(key, value []byte) {
-	if m.length+len(key)+len(value) > m.maxSize {
-		return
+	oldval, exists := m.data[string(key)]
+	if !exists {
+		if m.length+len(key)+len(value) > m.maxSize {
+			return
+		}
+		m.length += len(key) + len(value)
+	} else {
+		if m.length+len(value)-len(oldval) > m.maxSize {
+			return
+		}
+		m.length += len(value) - len(oldval)
 	}
 	m.data[string(key)] = value
-	m.length += len(key) + len(value)
 }
 
 func (m *MemTable) Get(key []byte) ([]byte, bool) {

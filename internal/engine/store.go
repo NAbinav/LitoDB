@@ -63,25 +63,29 @@ func (s *Store) Get(key []byte) ([]byte, bool) {
 	if v, ok := s.memTable.Get(key); ok {
 		return append([]byte(nil), v...), true
 	}
+	if s.memTable.Deleted(key) {
+		return nil, false
+	}
 	for i := len(s.sstables) - 1; i >= 0; i-- {
-		if v, ok := s.sstables[i].Get(key); ok {
+		v, ok, deleted := s.sstables[i].Get(key)
+		if deleted {
+			return nil, false
+		}
+		if ok {
 			return v, true
 		}
 	}
 	return nil, false
 }
 
-func (s *Store) Delete(key []byte) bool {
+func (s *Store) Delete(key []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if !s.memTable.Delete(key) {
-		return false
-	}
+	s.memTable.Delete(string(key))
 	s.seq++
 	walLog := wal.Serialize(s.seq, key, nil, wal.OpDelete)
 	_ = s.wal.Append(walLog)
-	return true
 }
 
 func (s *Store) Exists(key []byte) bool {
@@ -90,8 +94,15 @@ func (s *Store) Exists(key []byte) bool {
 	if _, ok := s.memTable.Get(key); ok {
 		return true
 	}
+	if s.memTable.Deleted(key) {
+		return false
+	}
 	for i := len(s.sstables) - 1; i >= 0; i-- {
-		if _, ok := s.sstables[i].Get(key); ok {
+		_, ok, deleted := s.sstables[i].Get(key)
+		if deleted {
+			return false
+		}
+		if ok {
 			return true
 		}
 	}
@@ -110,7 +121,7 @@ func (s *Store) flush() {
 
 func (s *Store) apply(key, value []byte, op byte) {
 	if op == wal.OpDelete {
-		s.memTable.Delete(key)
+		s.memTable.Delete(string(key))
 	} else {
 		s.memTable.Put(key, append([]byte(nil), value...))
 	}

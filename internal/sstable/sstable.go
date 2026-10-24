@@ -24,6 +24,9 @@ func Write(path string, snap memtable.Snapshot) (*SSTable, error) {
 	for k := range snap.Data {
 		keys = append(keys, k)
 	}
+	for k := range snap.Deleted {
+		keys = append(keys, k)
+	}
 	slices.Sort(keys)
 
 	f, err := os.Create(path)
@@ -34,7 +37,12 @@ func Write(path string, snap memtable.Snapshot) (*SSTable, error) {
 	t := &SSTable{file: f}
 	var offset int64
 	for _, k := range keys {
-		blob := Serialize([]byte(k), snap.Data[k])
+		var blob []byte
+		if _, del := snap.Deleted[k]; del {
+			blob = Serialize([]byte(k), nil, byte(1))
+		} else {
+			blob = Serialize([]byte(k), snap.Data[k], byte(0))
+		}
 		n, err := f.Write(blob)
 		if err != nil {
 			f.Close()
@@ -65,17 +73,17 @@ func Open(path string) (*SSTable, error) {
 		}
 		t.keys = append(t.keys, rec[0])
 		t.offsets = append(t.offsets, offset)
-		offset += int64(len(rec[0]) + len(rec[1]) + 12)
+		offset += int64(len(rec[0]) + len(rec[1]) + 13)
 	}
 	return t, nil
 }
 
-func (t *SSTable) Get(key []byte) ([]byte, bool) {
+func (t *SSTable) Get(key []byte) ([]byte, bool, bool) {
 	i := sort.Search(len(t.keys), func(i int) bool {
 		return bytes.Compare(t.keys[i], key) >= 0
 	})
 	if i >= len(t.keys) || !bytes.Equal(t.keys[i], key) {
-		return nil, false
+		return nil, false, false
 	}
 	start := t.offsets[i]
 	var end int64
@@ -84,26 +92,30 @@ func (t *SSTable) Get(key []byte) ([]byte, bool) {
 	} else {
 		st, err := t.file.Stat()
 		if err != nil {
-			return nil, false
+			return nil, false, false
 		}
 		end = st.Size()
 	}
 	buf := make([]byte, end-start)
 	if _, err := t.file.ReadAt(buf, start); err != nil {
-		return nil, false
+		return nil, false, false
 	}
-	keyLen := binary.BigEndian.Uint32(buf[0:4])
-	valLen := binary.BigEndian.Uint32(buf[4:8])
-	value := buf[8+keyLen : 8+keyLen+valLen]
-	return append([]byte(nil), value...), true
+	if buf[0] == byte(1) {
+		return nil, false, true
+	}
+	keyLen := binary.BigEndian.Uint32(buf[1:5])
+	valLen := binary.BigEndian.Uint32(buf[5:9])
+	value := buf[9+keyLen : 9+keyLen+valLen]
+	return append([]byte(nil), value...), true, false
 }
 
 func (t *SSTable) Close() error {
 	return t.file.Close()
 }
 
-func Serialize(key, value []byte) []byte {
-	record := make([]byte, 0, len(key)+len(value)+12)
+func Serialize(key []byte, value []byte, op byte) []byte {
+	record := make([]byte, 0, 8+len(key)+len(value)+4+1)
+	record = append(record, op)
 	record = binary.BigEndian.AppendUint32(record, uint32(len(key)))
 	record = binary.BigEndian.AppendUint32(record, uint32(len(value)))
 	record = append(record, key...)
@@ -113,12 +125,12 @@ func Serialize(key, value []byte) []byte {
 }
 
 func readRecord(r io.Reader) ([][]byte, error) {
-	var hdr [8]byte
+	var hdr [9]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, err
 	}
-	keyLen := binary.BigEndian.Uint32(hdr[0:4])
-	valLen := binary.BigEndian.Uint32(hdr[4:8])
+	keyLen := binary.BigEndian.Uint32(hdr[1:5])
+	valLen := binary.BigEndian.Uint32(hdr[5:9])
 	key := make([]byte, keyLen)
 	if _, err := io.ReadFull(r, key); err != nil {
 		return nil, err

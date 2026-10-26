@@ -3,6 +3,9 @@ package engine
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/NAbinav/LitoDB/internal/memtable"
@@ -10,29 +13,42 @@ import (
 	"github.com/NAbinav/LitoDB/internal/wal"
 )
 
+const memTableSize = 4 << 20
+
 type Store struct {
 	mu       sync.RWMutex
 	memTable *memtable.MemTable
 	sstables []*sstable.SSTable
 	seq      uint64
 	dir      string
+	prefix   string
 	wal      *wal.WAL
 	path     string
 }
 
 func New(path string) (*Store, error) {
+	return newStore(path, memTableSize)
+}
+
+func newStore(path string, memSize int) (*Store, error) {
 	w, err := wal.Open(path)
 	if err != nil {
 		return nil, err
 	}
+	base := filepath.Base(path)
 	s := &Store{
-		memTable: memtable.New(4 << 20),
+		memTable: memtable.New(memSize),
 		dir:      filepath.Dir(path),
+		prefix:   strings.TrimSuffix(base, filepath.Ext(base)),
 		wal:      w,
 		path:     path,
 	}
-	if err := s.replay(); err != nil {
-		w.Close()
+	flushedSeq, err := s.loadSSTables()
+	if err == nil {
+		err = s.replay(flushedSeq)
+	}
+	if err != nil {
+		s.Close()
 		return nil, err
 	}
 	return s, nil
@@ -45,16 +61,20 @@ func (s *Store) Close() error {
 	return s.wal.Close()
 }
 
-func (s *Store) Put(key, value []byte) {
+func (s *Store) Put(key, value []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.memTable.Full() {
-		s.flush()
+	if !s.memTable.Fits(key, value) {
+		if err := s.flush(); err != nil {
+			return err
+		}
+	}
+	if err := s.wal.Append(wal.Serialize(s.seq+1, key, value, wal.OpPut)); err != nil {
+		return err
 	}
 	s.seq++
-	walLog := wal.Serialize(s.seq, key, value, wal.OpPut)
-	_ = s.wal.Append(walLog)
 	s.memTable.Put(key, append([]byte(nil), value...))
+	return nil
 }
 
 func (s *Store) Get(key []byte) ([]byte, bool) {
@@ -78,14 +98,15 @@ func (s *Store) Get(key []byte) ([]byte, bool) {
 	return nil, false
 }
 
-func (s *Store) Delete(key []byte) {
+func (s *Store) Delete(key []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	s.memTable.Delete(string(key))
+	if err := s.wal.Append(wal.Serialize(s.seq+1, key, nil, wal.OpDelete)); err != nil {
+		return err
+	}
 	s.seq++
-	walLog := wal.Serialize(s.seq, key, nil, wal.OpDelete)
-	_ = s.wal.Append(walLog)
+	s.memTable.Delete(string(key))
+	return nil
 }
 
 func (s *Store) Exists(key []byte) bool {
@@ -109,14 +130,41 @@ func (s *Store) Exists(key []byte) bool {
 	return false
 }
 
-func (s *Store) flush() {
-	snap := s.memTable.Flush()
-	t, err := sstable.Write(filepath.Join(s.dir, fmt.Sprintf("sstable-%d.sst", s.seq)), snap)
+func (s *Store) flush() error {
+	if s.memTable.Empty() {
+		return nil
+	}
+	name := fmt.Sprintf("%s-%020d.sst", s.prefix, s.seq)
+	t, err := sstable.Write(filepath.Join(s.dir, name), s.memTable.Snapshot())
 	if err != nil {
-		s.memTable = memtable.New(4 << 20)
-		return
+		return err
 	}
 	s.sstables = append(s.sstables, t)
+	s.memTable.Reset()
+	return s.wal.Reset()
+}
+
+func (s *Store) loadSSTables() (uint64, error) {
+	paths, err := filepath.Glob(filepath.Join(s.dir, s.prefix+"-*.sst"))
+	if err != nil {
+		return 0, err
+	}
+	slices.Sort(paths)
+	var maxSeq uint64
+	for _, p := range paths {
+		num := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), s.prefix+"-"), ".sst")
+		seq, err := strconv.ParseUint(num, 10, 64)
+		if err != nil {
+			continue
+		}
+		t, err := sstable.Open(p)
+		if err != nil {
+			return 0, err
+		}
+		s.sstables = append(s.sstables, t)
+		maxSeq = seq
+	}
+	return maxSeq, nil
 }
 
 func (s *Store) apply(key, value []byte, op byte) {
@@ -127,15 +175,14 @@ func (s *Store) apply(key, value []byte, op byte) {
 	}
 }
 
-func (s *Store) replay() error {
-	var lastSeq uint64
-	err := s.wal.Recover(func(rec wal.Record) error {
-		if rec.Seq > lastSeq {
-			lastSeq = rec.Seq
+func (s *Store) replay(flushedSeq uint64) error {
+	s.seq = flushedSeq
+	return s.wal.Recover(func(rec wal.Record) error {
+		// records at or below flushedSeq are already in an SSTable
+		if rec.Seq > flushedSeq {
+			s.apply(rec.Key, rec.Value, rec.Op)
+			s.seq = rec.Seq
 		}
-		s.apply(rec.Key, rec.Value, rec.Op)
 		return nil
 	})
-	s.seq = lastSeq
-	return err
 }

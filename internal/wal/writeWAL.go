@@ -76,6 +76,16 @@ func (w *WAL) flushLocked() error {
 	return w.file.Sync()
 }
 
+func (w *WAL) Reset() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.buf = w.buf[:0]
+	if err := w.file.Truncate(0); err != nil {
+		return err
+	}
+	return w.file.Sync()
+}
+
 func (w *WAL) Close() error {
 	close(w.stop)
 	<-w.done

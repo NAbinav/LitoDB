@@ -19,8 +19,7 @@ func Open(path string) (*DB, error) {
 }
 
 func (d *DB) Put(key, value []byte) error {
-	d.e.Put(key, value)
-	return nil
+	return d.e.Put(key, value)
 }
 
 func (d *DB) Get(key []byte) ([]byte, error) {
@@ -32,8 +31,7 @@ func (d *DB) Get(key []byte) ([]byte, error) {
 }
 
 func (d *DB) Delete(key []byte) error {
-	d.e.Delete(key)
-	return nil
+	return d.e.Delete(key)
 }
 
 func (d *DB) Exists(key []byte) bool {

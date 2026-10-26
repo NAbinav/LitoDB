@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 
@@ -29,8 +30,14 @@ func Write(path string, snap memtable.Snapshot) (*SSTable, error) {
 	}
 	slices.Sort(keys)
 
-	f, err := os.Create(path)
+	tmp := path + ".tmp"
+	f, err := os.Create(tmp)
 	if err != nil {
+		return nil, err
+	}
+	fail := func(err error) (*SSTable, error) {
+		f.Close()
+		os.Remove(tmp)
 		return nil, err
 	}
 
@@ -45,14 +52,32 @@ func Write(path string, snap memtable.Snapshot) (*SSTable, error) {
 		}
 		n, err := f.Write(blob)
 		if err != nil {
-			f.Close()
-			return nil, err
+			return fail(err)
 		}
 		t.keys = append(t.keys, []byte(k))
 		t.offsets = append(t.offsets, offset)
 		offset += int64(n)
 	}
+	if err := f.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fail(err)
+	}
+	if err := syncDir(filepath.Dir(path)); err != nil {
+		f.Close()
+		return nil, err
+	}
 	return t, nil
+}
+
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 func Open(path string) (*SSTable, error) {

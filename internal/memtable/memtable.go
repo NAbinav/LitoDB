@@ -21,21 +21,25 @@ func New(maxSize int) *MemTable {
 	}
 }
 
-func (m *MemTable) Put(key, value []byte) {
-	delete(m.deleted, string(key))
-	oldval, exists := m.data[string(key)]
-	if !exists {
-		if m.length+len(key)+len(value) > m.maxSize {
-			return
-		}
-		m.length += len(key) + len(value)
-	} else {
-		if m.length+len(value)-len(oldval) > m.maxSize {
-			return
-		}
-		m.length += len(value) - len(oldval)
+// An empty table accepts anything, so a value larger than maxSize still gets in.
+func (m *MemTable) Fits(key, value []byte) bool {
+	if m.length == 0 {
+		return true
 	}
+	return m.length+m.growth(key, value) <= m.maxSize
+}
+
+func (m *MemTable) growth(key, value []byte) int {
+	if old, ok := m.data[string(key)]; ok {
+		return len(value) - len(old)
+	}
+	return len(key) + len(value)
+}
+
+func (m *MemTable) Put(key, value []byte) {
+	m.length += m.growth(key, value)
 	m.data[string(key)] = value
+	delete(m.deleted, string(key))
 }
 
 func (m *MemTable) Get(key []byte) ([]byte, bool) {
@@ -64,14 +68,16 @@ func (m *MemTable) Length() int {
 	return m.length
 }
 
-func (m *MemTable) Full() bool {
-	return m.length >= m.maxSize
+func (m *MemTable) Empty() bool {
+	return len(m.data) == 0 && len(m.deleted) == 0
 }
 
-func (m *MemTable) Flush() Snapshot {
-	snap := Snapshot{Data: m.data, Size: m.length, Deleted: m.deleted}
+func (m *MemTable) Snapshot() Snapshot {
+	return Snapshot{Data: m.data, Size: m.length, Deleted: m.deleted}
+}
+
+func (m *MemTable) Reset() {
 	m.data = make(map[string][]byte)
 	m.length = 0
 	m.deleted = make(map[string]struct{})
-	return snap
 }

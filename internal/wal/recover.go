@@ -3,6 +3,7 @@ package wal
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 )
@@ -14,7 +15,12 @@ const (
 	OpDelete byte = 2
 )
 
-type Reader struct{ r io.Reader }
+type Reader struct {
+	r      io.Reader
+	size   int64
+	offset int64
+	end    int64
+}
 type Record struct {
 	Seq   uint64
 	Key   []byte
@@ -31,6 +37,10 @@ func (r *Reader) Next() (Record, error) {
 	op := hdr[8]
 	keyLen := binary.BigEndian.Uint32(hdr[9:13])
 	valLen := binary.BigEndian.Uint32(hdr[13:17])
+	r.end = r.offset + 17 + int64(keyLen) + int64(valLen) + 4
+	if r.size > 0 && r.end > r.size {
+		return Record{}, io.ErrUnexpectedEOF
+	}
 	rec := Record{Seq: seq, Op: op}
 	rec.Key = make([]byte, keyLen)
 	if _, err := io.ReadFull(r.r, rec.Key); err != nil {
@@ -50,21 +60,31 @@ func (r *Reader) Next() (Record, error) {
 	if binary.BigEndian.Uint32(crc[:]) != sum {
 		return Record{}, ErrCorrupt
 	}
+	r.offset = r.end
 	return rec, nil
 }
 
 func (w *WAL) Recover(fn func(Record) error) error {
+	st, err := w.file.Stat()
+	if err != nil {
+		return err
+	}
 	if _, err := w.file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	r := &Reader{r: w.file}
+	r := &Reader{r: w.file, size: st.Size()}
 	for {
 		rec, err := r.Next()
-		if err == io.EOF {
+		switch {
+		case err == io.EOF:
 			return nil
-		}
-		if err != nil {
-			return nil
+		case err == io.ErrUnexpectedEOF, err == ErrCorrupt && r.end == r.size:
+			if err := w.file.Truncate(r.offset); err != nil {
+				return err
+			}
+			return w.file.Sync()
+		case err != nil:
+			return fmt.Errorf("%w at offset %d", err, r.offset)
 		}
 		if err := fn(rec); err != nil {
 			return err

@@ -100,12 +100,7 @@ func TestCorruptWalChecksum(t *testing.T) {
 	data[23] ^= 0xFF
 	os.WriteFile(path, data, 0644)
 
-	s2, err := New(path)
-	if err != nil {
-		t.Fatalf("reopen on corrupt wal: %v", err)
-	}
-	defer s2.Close()
-	if v, ok := s2.Get([]byte("a")); !ok || string(v) != "1" {
-		t.Fatalf("record 1 not recovered")
+	if _, err := New(path); err == nil {
+		t.Fatal("mid-log corruption must return an error")
 	}
 }

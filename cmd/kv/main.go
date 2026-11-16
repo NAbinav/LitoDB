@@ -15,8 +15,8 @@ func main() {
 	defer store.Close()
 	store.Put([]byte("name"), []byte("alice"))
 
-	value, ok := store.Get([]byte("name"))
-	if ok {
+	value, err := store.Get([]byte("name"))
+	if err == nil {
 		fmt.Println(string(value))
 	}
 

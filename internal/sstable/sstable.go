@@ -1,9 +1,11 @@
 package sstable
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"os"
@@ -16,9 +18,12 @@ import (
 
 type SSTable struct {
 	file    *os.File
+	size    int64
 	keys    [][]byte
 	offsets []int64
 }
+
+var ErrCorrupt = errors.New("sstable: corrupt record")
 
 func Write(path string, snap memtable.Snapshot) (*SSTable, error) {
 	keys := make([]string, 0, len(snap.Data))
@@ -42,6 +47,7 @@ func Write(path string, snap memtable.Snapshot) (*SSTable, error) {
 	}
 
 	t := &SSTable{file: f}
+	bw := bufio.NewWriterSize(f, 64<<10)
 	var offset int64
 	for _, k := range keys {
 		var blob []byte
@@ -50,13 +56,17 @@ func Write(path string, snap memtable.Snapshot) (*SSTable, error) {
 		} else {
 			blob = Serialize([]byte(k), snap.Data[k], byte(0))
 		}
-		n, err := f.Write(blob)
+		n, err := bw.Write(blob)
 		if err != nil {
 			return fail(err)
 		}
 		t.keys = append(t.keys, []byte(k))
 		t.offsets = append(t.offsets, offset)
 		offset += int64(n)
+	}
+	t.size = offset
+	if err := bw.Flush(); err != nil {
+		return fail(err)
 	}
 	if err := f.Sync(); err != nil {
 		return fail(err)
@@ -100,38 +110,39 @@ func Open(path string) (*SSTable, error) {
 		t.offsets = append(t.offsets, offset)
 		offset += int64(len(rec[0]) + len(rec[1]) + 13)
 	}
+	t.size = offset
 	return t, nil
 }
 
-func (t *SSTable) Get(key []byte) ([]byte, bool, bool) {
+func (t *SSTable) Get(key []byte) (value []byte, found, deleted bool, err error) {
 	i := sort.Search(len(t.keys), func(i int) bool {
 		return bytes.Compare(t.keys[i], key) >= 0
 	})
 	if i >= len(t.keys) || !bytes.Equal(t.keys[i], key) {
-		return nil, false, false
+		return nil, false, false, nil
 	}
 	start := t.offsets[i]
-	var end int64
+	end := t.size
 	if i+1 < len(t.offsets) {
 		end = t.offsets[i+1]
-	} else {
-		st, err := t.file.Stat()
-		if err != nil {
-			return nil, false, false
-		}
-		end = st.Size()
 	}
 	buf := make([]byte, end-start)
 	if _, err := t.file.ReadAt(buf, start); err != nil {
-		return nil, false, false
+		return nil, false, false, fmt.Errorf("sstable %s: read at %d: %w", t.file.Name(), start, err)
 	}
-	if buf[0] == byte(1) {
-		return nil, false, true
+	if len(buf) < 13 {
+		return nil, false, false, ErrCorrupt
 	}
 	keyLen := binary.BigEndian.Uint32(buf[1:5])
 	valLen := binary.BigEndian.Uint32(buf[5:9])
-	value := buf[9+keyLen : 9+keyLen+valLen]
-	return append([]byte(nil), value...), true, false
+	body := 9 + int(keyLen) + int(valLen)
+	if body+4 != len(buf) || crc32.ChecksumIEEE(buf[:body]) != binary.BigEndian.Uint32(buf[body:]) {
+		return nil, false, false, ErrCorrupt
+	}
+	if buf[0] == byte(1) {
+		return nil, false, true, nil
+	}
+	return buf[9+keyLen : body : body], true, false, nil
 }
 
 func (t *SSTable) Close() error {
@@ -172,7 +183,7 @@ func readRecord(r io.Reader) ([][]byte, error) {
 	sum = crc32.Update(sum, crc32.IEEETable, key)
 	sum = crc32.Update(sum, crc32.IEEETable, value)
 	if binary.BigEndian.Uint32(crc[:]) != sum {
-		return nil, errors.New("sstable: corrupt record")
+		return nil, ErrCorrupt
 	}
 	return [][]byte{key, value}, nil
 }

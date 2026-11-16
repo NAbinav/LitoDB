@@ -23,13 +23,13 @@ func TestSSTableDelete(t *testing.T) {
 	}
 	defer tbl.Close()
 
-	if v, ok, del := tbl.Get([]byte("k1")); !ok || string(v) != "v1" || del {
+	if v, ok, del, _ := tbl.Get([]byte("k1")); !ok || string(v) != "v1" || del {
 		t.Fatalf("k1 = %q, %v; want %q, true", v, ok, "v1")
 	}
-	if v, ok, del := tbl.Get([]byte("k2")); ok || !del {
+	if v, ok, del, _ := tbl.Get([]byte("k2")); ok || !del {
 		t.Fatalf("k2 = %q, ok=%v del=%v; want absent with del=true", v, ok, del)
 	}
-	if v, ok, del := tbl.Get([]byte("k3")); !ok || string(v) != "v3" || del {
+	if v, ok, del, _ := tbl.Get([]byte("k3")); !ok || string(v) != "v3" || del {
 		t.Fatalf("k3 = %q, %v; want %q, true", v, ok, "v3")
 	}
 }

@@ -28,11 +28,12 @@ func TestModelAcrossFlushAndRestart(t *testing.T) {
 		for i := 0; i < keys; i++ {
 			k := fmt.Sprintf("key-%02d", i)
 			want, inModel := model[k]
-			got, ok := s.Get([]byte(k))
+			got, err := s.Get([]byte(k))
+			ok := err == nil
 			if ok != inModel || string(got) != want {
 				t.Fatalf("step %d key %s: got %q ok=%v, want %q ok=%v", step, k, got, ok, want, inModel)
 			}
-			if s.Exists([]byte(k)) != inModel {
+			if e, err := s.Exists([]byte(k)); err != nil || e != inModel {
 				t.Fatalf("step %d key %s: Exists = %v, want %v", step, k, !inModel, inModel)
 			}
 		}
@@ -67,7 +68,8 @@ func TestModelAcrossFlushAndRestart(t *testing.T) {
 			delete(model, k)
 		case r < 99:
 			want, inModel := model[k]
-			got, ok := s.Get([]byte(k))
+			got, err := s.Get([]byte(k))
+			ok := err == nil
 			if ok != inModel || string(got) != want {
 				t.Fatalf("step %d Get %s: got %q ok=%v, want %q ok=%v", i, k, got, ok, want, inModel)
 			}
@@ -119,8 +121,8 @@ func TestCrashBetweenFlushAndWALReset(t *testing.T) {
 	if !s2.memTable.Empty() {
 		t.Fatal("stale WAL records were replayed into the memtable")
 	}
-	if v, ok := s2.Get([]byte("a")); !ok || string(v) != "2" {
-		t.Fatalf("a = %q, %v; want 2", v, ok)
+	if v, err := s2.Get([]byte("a")); err != nil || string(v) != "2" {
+		t.Fatalf("a = %q, %v; want 2", v, err)
 	}
 	s2.Put([]byte("b"), []byte("3"))
 	s2.Close()
@@ -130,7 +132,7 @@ func TestCrashBetweenFlushAndWALReset(t *testing.T) {
 		t.Fatalf("second reopen: %v", err)
 	}
 	defer s3.Close()
-	if v, ok := s3.Get([]byte("b")); !ok || string(v) != "3" {
-		t.Fatalf("b = %q, %v; want 3", v, ok)
+	if v, err := s3.Get([]byte("b")); err != nil || string(v) != "3" {
+		t.Fatalf("b = %q, %v; want 3", v, err)
 	}
 }

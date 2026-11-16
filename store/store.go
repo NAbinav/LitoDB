@@ -23,18 +23,14 @@ func (d *DB) Put(key, value []byte) error {
 }
 
 func (d *DB) Get(key []byte) ([]byte, error) {
-	v, ok := d.e.Get(key)
-	if !ok {
-		return nil, fmt.Errorf("litodb: key not found")
-	}
-	return v, nil
+	return d.e.Get(key)
 }
 
 func (d *DB) Delete(key []byte) error {
 	return d.e.Delete(key)
 }
 
-func (d *DB) Exists(key []byte) bool {
+func (d *DB) Exists(key []byte) (bool, error) {
 	return d.e.Exists(key)
 }
 

@@ -46,14 +46,14 @@ func TestCrashRecoveryStress(t *testing.T) {
 		}
 
 		for k, want := range model {
-			if got, ok := s2.Get([]byte(k)); !ok || string(got) != want {
-				t.Fatalf("round %d key %q mismatch: want %q got %q ok=%v", round, k, want, got, ok)
+			if got, err := s2.Get([]byte(k)); err != nil || string(got) != want {
+				t.Fatalf("round %d key %q mismatch: want %q got %q err=%v", round, k, want, got, err)
 			}
 		}
 		for i := 0; i < 15; i++ {
 			k := fmt.Sprintf("key-%d", i)
 			if _, inModel := model[k]; !inModel {
-				if _, ok := s2.Get([]byte(k)); ok {
+				if _, err := s2.Get([]byte(k)); err == nil {
 					t.Fatalf("round %d unexpected key %q survived", round, k)
 				}
 			}
@@ -83,7 +83,7 @@ func TestTruncatedWalRecovery(t *testing.T) {
 		t.Fatalf("reopen on truncated wal: %v", err)
 	}
 	defer s2.Close()
-	if v, ok := s2.Get([]byte("a")); !ok || string(v) != "1" {
+	if v, err := s2.Get([]byte("a")); err != nil || string(v) != "1" {
 		t.Fatalf("clean prefix not recovered")
 	}
 }

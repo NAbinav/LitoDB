@@ -26,19 +26,19 @@ func TestRecoveryAfterReopen(t *testing.T) {
 	}
 	defer s2.Close()
 
-	if v, ok := s2.Get([]byte("foo")); ok {
+	if v, err := s2.Get([]byte("foo")); err == nil {
 		t.Fatalf("deleted key foo should be gone, got %q", v)
 	}
-	if v, ok := s2.Get([]byte("baz")); !ok || string(v) != "qux" {
-		t.Fatalf("baz expected qux, got %q ok=%v", v, ok)
+	if v, err := s2.Get([]byte("baz")); err != nil || string(v) != "qux" {
+		t.Fatalf("baz expected qux, got %q err=%v", v, err)
 	}
-	if v, ok := s2.Get([]byte("keep")); !ok || string(v) != "me" {
-		t.Fatalf("keep expected me, got %q ok=%v", v, ok)
+	if v, err := s2.Get([]byte("keep")); err != nil || string(v) != "me" {
+		t.Fatalf("keep expected me, got %q err=%v", v, err)
 	}
 
 	// seq should have continued from last record
 	s2.Put([]byte("after"), []byte("reopen"))
-	if v, ok := s2.Get([]byte("after")); !ok || string(v) != "reopen" {
+	if v, err := s2.Get([]byte("after")); err != nil || string(v) != "reopen" {
 		t.Fatalf("after-reopen put failed")
 	}
 }

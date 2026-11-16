@@ -20,7 +20,7 @@ func TestDeleteAcrossFlush(t *testing.T) {
 
 	s.Delete([]byte("k"))
 
-	if v, ok := s.Get([]byte("k")); ok {
+	if v, err := s.Get([]byte("k")); err == nil {
 		t.Fatalf("Get after Delete = %q, true; want absent", v)
 	}
 }

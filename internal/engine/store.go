@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -15,8 +17,32 @@ import (
 
 const memTableSize = 4 << 20
 
+const (
+	MaxKeySize   = 64 << 10
+	MaxValueSize = 32 << 20
+)
+
+var (
+	ErrNotFound      = errors.New("engine: key not found")
+	ErrClosed        = errors.New("engine: store closed")
+	ErrEmptyKey      = errors.New("engine: empty key")
+	ErrKeyTooLarge   = errors.New("engine: key too large")
+	ErrValueTooLarge = errors.New("engine: value too large")
+)
+
+func checkKey(key []byte) error {
+	switch {
+	case len(key) == 0:
+		return ErrEmptyKey
+	case len(key) > MaxKeySize:
+		return ErrKeyTooLarge
+	}
+	return nil
+}
+
 type Store struct {
 	mu       sync.RWMutex
+	closed   bool
 	memTable *memtable.MemTable
 	sstables []*sstable.SSTable
 	seq      uint64
@@ -55,15 +81,31 @@ func newStore(path string, memSize int) (*Store, error) {
 }
 
 func (s *Store) Close() error {
-	for _, t := range s.sstables {
-		t.Close()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil
 	}
-	return s.wal.Close()
+	s.closed = true
+	errs := []error{s.wal.Close()}
+	for _, t := range s.sstables {
+		errs = append(errs, t.Close())
+	}
+	return errors.Join(errs...)
 }
 
 func (s *Store) Put(key, value []byte) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
+	if len(value) > MaxValueSize {
+		return ErrValueTooLarge
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
 	if !s.memTable.Fits(key, value) {
 		if err := s.flush(); err != nil {
 			return err
@@ -77,57 +119,69 @@ func (s *Store) Put(key, value []byte) error {
 	return nil
 }
 
-func (s *Store) Get(key []byte) ([]byte, bool) {
+func (s *Store) Get(key []byte) ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	return s.lookup(key)
+}
+
+func (s *Store) lookup(key []byte) ([]byte, error) {
 	if v, ok := s.memTable.Get(key); ok {
-		return append([]byte(nil), v...), true
+		return bytes.Clone(v), nil
 	}
 	if s.memTable.Deleted(key) {
-		return nil, false
+		return nil, ErrNotFound
 	}
 	for i := len(s.sstables) - 1; i >= 0; i-- {
-		v, ok, deleted := s.sstables[i].Get(key)
-		if deleted {
-			return nil, false
-		}
-		if ok {
-			return v, true
+		v, found, deleted, err := s.sstables[i].Get(key)
+		switch {
+		case err != nil:
+			return nil, err
+		case deleted:
+			return nil, ErrNotFound
+		case found:
+			return v, nil
 		}
 	}
-	return nil, false
+	return nil, ErrNotFound
 }
 
 func (s *Store) Delete(key []byte) error {
+	if err := checkKey(key); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if !s.memTable.Fits(key, nil) {
+		if err := s.flush(); err != nil {
+			return err
+		}
+	}
 	if err := s.wal.Append(wal.Serialize(s.seq+1, key, nil, wal.OpDelete)); err != nil {
 		return err
 	}
 	s.seq++
-	s.memTable.Delete(string(key))
+	s.memTable.Delete(key)
 	return nil
 }
 
-func (s *Store) Exists(key []byte) bool {
+func (s *Store) Exists(key []byte) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, ok := s.memTable.Get(key); ok {
-		return true
+	if s.closed {
+		return false, ErrClosed
 	}
-	if s.memTable.Deleted(key) {
-		return false
+	_, err := s.lookup(key)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
 	}
-	for i := len(s.sstables) - 1; i >= 0; i-- {
-		_, ok, deleted := s.sstables[i].Get(key)
-		if deleted {
-			return false
-		}
-		if ok {
-			return true
-		}
-	}
-	return false
+	return err == nil, err
 }
 
 func (s *Store) flush() error {
@@ -169,7 +223,7 @@ func (s *Store) loadSSTables() (uint64, error) {
 
 func (s *Store) apply(key, value []byte, op byte) {
 	if op == wal.OpDelete {
-		s.memTable.Delete(string(key))
+		s.memTable.Delete(key)
 	} else {
 		s.memTable.Put(key, append([]byte(nil), value...))
 	}

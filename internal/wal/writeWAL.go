@@ -18,6 +18,7 @@ type WAL struct {
 	buf  []byte
 	stop chan struct{}
 	done chan struct{}
+	once sync.Once
 }
 
 func Open(filename string) (*WAL, error) {
@@ -87,7 +88,7 @@ func (w *WAL) Reset() error {
 }
 
 func (w *WAL) Close() error {
-	close(w.stop)
+	w.once.Do(func() { close(w.stop) })
 	<-w.done
 	w.mu.Lock()
 	defer w.mu.Unlock()

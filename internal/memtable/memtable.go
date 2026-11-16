@@ -33,6 +33,9 @@ func (m *MemTable) growth(key, value []byte) int {
 	if old, ok := m.data[string(key)]; ok {
 		return len(value) - len(old)
 	}
+	if _, ok := m.deleted[string(key)]; ok {
+		return len(value)
+	}
 	return len(key) + len(value)
 }
 
@@ -53,15 +56,15 @@ func (m *MemTable) Deleted(key []byte) bool {
 	return ok
 }
 
-func (m *MemTable) Delete(key string) bool {
-	m.deleted[key] = struct{}{}
-	v, ok := m.data[key]
-	if !ok {
-		return false
+func (m *MemTable) Delete(key []byte) {
+	k := string(key)
+	if v, ok := m.data[k]; ok {
+		delete(m.data, k)
+		m.length -= len(v)
+	} else if _, ok := m.deleted[k]; !ok {
+		m.length += len(k)
 	}
-	delete(m.data, key)
-	m.length -= len(key) + len(v)
-	return true
+	m.deleted[k] = struct{}{}
 }
 
 func (m *MemTable) Length() int {

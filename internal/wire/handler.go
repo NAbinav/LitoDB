@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bufio"
 	"errors"
 	"io"
 	"log"
@@ -13,8 +14,9 @@ var pongPayload = []byte("PONG")
 
 func handle(conn net.Conn, store *engine.Store) {
 	defer conn.Close()
+	r := bufio.NewReader(conn)
 	for {
-		msg, err := Decode(conn)
+		msg, err := Decode(r)
 		if err != nil {
 			if err != io.EOF {
 				log.Printf("wire: decode from %s: %v", conn.RemoteAddr(), err)

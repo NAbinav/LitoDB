@@ -1,7 +1,9 @@
 package wal
 
 import (
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"sync"
 	"time"
@@ -50,10 +52,32 @@ func (w *WAL) syncLoop() {
 	}
 }
 
-func (w *WAL) Append(data []byte) error {
+func (w *WAL) AppendRecord(seq uint64, key, value []byte, op byte) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.buf = append(w.buf, data...)
+
+	needed := 8 + 1 + 4 + 4 + len(key) + len(value) + 4
+	if cap(w.buf)-len(w.buf) < needed {
+		newCap := len(w.buf) + needed
+		if needed <= maxBuffer {
+			if doubled := 2 * cap(w.buf); doubled > newCap {
+				newCap = doubled
+			}
+		}
+		grown := make([]byte, len(w.buf), newCap)
+		copy(grown, w.buf)
+		w.buf = grown
+	}
+
+	start := len(w.buf)
+	w.buf = binary.BigEndian.AppendUint64(w.buf, seq)
+	w.buf = append(w.buf, op)
+	w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(len(key)))
+	w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(len(value)))
+	w.buf = append(w.buf, key...)
+	w.buf = append(w.buf, value...)
+	w.buf = binary.BigEndian.AppendUint32(w.buf, crc32.ChecksumIEEE(w.buf[start:]))
+
 	if len(w.buf) >= maxBuffer {
 		return w.flushLocked()
 	}

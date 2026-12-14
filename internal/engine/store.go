@@ -111,7 +111,7 @@ func (s *Store) Put(key, value []byte) error {
 			return err
 		}
 	}
-	if err := s.wal.Append(wal.Serialize(s.seq+1, key, value, wal.OpPut)); err != nil {
+	if err := s.wal.AppendRecord(s.seq+1, key, value, wal.OpPut); err != nil {
 		return err
 	}
 	s.seq++
@@ -163,7 +163,7 @@ func (s *Store) Delete(key []byte) error {
 			return err
 		}
 	}
-	if err := s.wal.Append(wal.Serialize(s.seq+1, key, nil, wal.OpDelete)); err != nil {
+	if err := s.wal.AppendRecord(s.seq+1, key, nil, wal.OpDelete); err != nil {
 		return err
 	}
 	s.seq++

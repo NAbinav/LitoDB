@@ -5,15 +5,43 @@ import (
 	"encoding/binary"
 	"hash/crc32"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
-func TestSerializeRoundTrip(t *testing.T) {
+func serializeForTest(seq uint64, key, value []byte, op byte) []byte {
+	record := make([]byte, 0, 16+len(key)+len(value)+4+1)
+	record = binary.BigEndian.AppendUint64(record, seq)
+	record = append(record, op)
+	record = binary.BigEndian.AppendUint32(record, uint32(len(key)))
+	record = binary.BigEndian.AppendUint32(record, uint32(len(value)))
+	record = append(record, key...)
+	record = append(record, value...)
+	record = binary.BigEndian.AppendUint32(record, crc32.ChecksumIEEE(record))
+	return record
+}
+
+func TestAppendRecordRoundTrip(t *testing.T) {
 	key := []byte("hello")
 	val := []byte("world")
-	raw := Serialize(7, key, val, OpPut)
 
-	// verify header layout: seq(8) op(1) keyLen(4) valLen(4) key val crc(4)
+	path := filepath.Join(t.TempDir(), "wal.log")
+	w, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.AppendRecord(7, key, val, OpPut); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if seq := binary.BigEndian.Uint64(raw[0:8]); seq != 7 {
 		t.Fatalf("seq got %d want 7", seq)
 	}
@@ -37,7 +65,6 @@ func TestSerializeRoundTrip(t *testing.T) {
 		t.Fatalf("crc mismatch")
 	}
 
-	// now read it back with the Reader
 	r := &Reader{r: bytes.NewReader(raw)}
 	rec, err := r.Next()
 	if err != nil {
@@ -49,19 +76,17 @@ func TestSerializeRoundTrip(t *testing.T) {
 	if string(rec.Key) != string(key) || string(rec.Value) != string(val) {
 		t.Fatalf("parsed key/val wrong")
 	}
-	// next must be EOF
 	if _, err := r.Next(); err != io.EOF {
 		t.Fatalf("expected EOF got %v", err)
 	}
 }
 
 func TestReaderCorruptTail(t *testing.T) {
-	// append 3 real records then truncate mid-record
 	var buf bytes.Buffer
-	buf.Write(Serialize(1, []byte("a"), []byte("1"), OpPut))
-	buf.Write(Serialize(2, []byte("b"), []byte("2"), OpPut))
-	full := Serialize(3, []byte("c"), []byte("3"), OpPut)
-	trunc := full[:len(full)-6] // partial record
+	buf.Write(serializeForTest(1, []byte("a"), []byte("1"), OpPut))
+	buf.Write(serializeForTest(2, []byte("b"), []byte("2"), OpPut))
+	full := serializeForTest(3, []byte("c"), []byte("3"), OpPut)
+	trunc := full[:len(full)-6]
 	buf.Write(trunc)
 
 	r := &Reader{r: &buf}
@@ -73,7 +98,7 @@ func TestReaderCorruptTail(t *testing.T) {
 		}
 		if err != nil {
 			if err == ErrCorrupt || err == io.ErrUnexpectedEOF {
-				break // corrupt tail -> stop cleanly
+				break
 			}
 			t.Fatalf("unexpected err: %v", err)
 		}
@@ -81,14 +106,5 @@ func TestReaderCorruptTail(t *testing.T) {
 	}
 	if len(got) != 2 {
 		t.Fatalf("expected 2 clean records got %d", len(got))
-	}
-}
-
-func BenchmarkSerialize(b *testing.B) {
-	key := []byte("test-key")
-	val := []byte("test-value-123")
-	b.ReportAllocs()
-	for i := 0; i < b.N; i++ {
-		_ = Serialize(uint64(i), key, val, OpPut)
 	}
 }

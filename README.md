@@ -1,51 +1,55 @@
 # LitoDB
 
-A small, hobby key-value store in Go.
+A small LSM-tree key-value store in Go with WAL, SSTables, sharding, and a TCP server.
 
-## Status
+## About
 
-In-memory KV backed by a durable write-ahead log (WAL). On restart the store
-replays the WAL to recover all acknowledged writes. Writes are batch-synced to
-disk, reads are pure in-memory. Tested with the Go race detector.
+LitoDB is a hobby key-value store written in Go. Writes go to an in-memory memtable backed by a write-ahead log, and flush to SSTables on disk. It can be used as a Go library or as a TCP server.
 
-## Build
+## Features
+
+- LSM-tree storage: memtable + SSTables
+- WAL-backed writes, replayed on restart
+- 16 shards for concurrent reads and writes
+- Simple TCP protocol: PING, SET, GET, DELETE
+- Go library API via `store.Open`
+
+## Install
 
 ```
-go build ./...
-```
-
-## Run
-
-```
-go run ./cmd/kv
+go install github.com/NAbinav/LitoDB
 ```
 
 ## Usage
 
 ```go
-import "github.com/NAbinav/LitoDB/store"
-
 db, err := store.Open("wal.log")
 if err != nil {
-    log.Fatal(err)
+	log.Fatal(err)
 }
 defer db.Close()
 
 db.Put([]byte("name"), []byte("alice"))
 v, _ := db.Get([]byte("name"))
-db.Exists([]byte("name")) // true
-db.Delete([]byte("name"))
+fmt.Println(string(v))
 ```
 
-## Test
+## Architecture
+
+LitoDB is an LSM-tree key-value store. Writes go to an in-memory memtable, which is flushed to disk as SSTables when it fills. Reads check the memtable first, then SSTables from newest to oldest, so the latest value for a key wins.
+
+Every write is first appended to a WAL (write-ahead log) and replayed on restart, so acknowledged data survives a crash. The WAL is buffered and synced every 10 ms.
+
+The store is split into 16 shards. A key is hashed to one shard, and each shard has its own WAL, memtable, and SSTables.
+
+Clients can also connect over TCP. Frames use a fixed layout:
 
 ```
-go test ./...
-go test -race ./...
+Magic | Version | OP | Payload | Checksum
 ```
 
-## Benchmark
+Ops are PING, SET, GET, and DELETE.
 
-```
-go run ./cmd/stress
-```
+## License
+
+MIT

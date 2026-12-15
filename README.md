@@ -17,7 +17,7 @@ LitoDB is a hobby key-value store written in Go. Writes go to an in-memory memta
 ## Install
 
 ```
-go install github.com/NAbinav/LitoDB
+go install github.com/NAbinav/LitoDB/cmd/server@latest
 ```
 
 ## Usage
@@ -48,7 +48,16 @@ Clients can also connect over TCP. Frames use a fixed layout:
 Magic | Version | OP | Payload | Checksum
 ```
 
-Ops are PING, SET, GET, and DELETE.
+Ops are PING, SET, GET, and DELETE. The header is 7 bytes: magic `0xAB`, version `0x01`, opcode, and payload length (4-byte big-endian). A 4-byte CRC32 checksum (big-endian, IEEE) follows the payload and covers header + payload.
+
+| Opcode | Name | Payload |
+|---|---|---|
+| `0x01` | PING | empty; replies `PONG` |
+| `0x02` | SET | key length (4-byte big-endian) + key + value |
+| `0x03` | GET | raw key |
+| `0x04` | DELETE | raw key |
+
+Responses use the same frame format. The response payload starts with a status byte — `0x00` OK, `0x01` not found, `0x02` error — followed by the value for GET and PING.
 
 ## License
 

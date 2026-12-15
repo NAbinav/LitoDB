@@ -17,7 +17,7 @@ LitoDB is a hobby key-value store written in Go. Writes go to an in-memory memta
 ## Install
 
 ```
-go install github.com/NAbinav/LitoDB/cmd/server@latest
+go install github.com/NAbinav/LitoDB@latest
 ```
 
 ## Usage

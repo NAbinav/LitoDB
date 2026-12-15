@@ -62,19 +62,37 @@ func TestCrashRecoveryStress(t *testing.T) {
 	}
 }
 
+func sameShardKeys(s *Store, n int) [][]byte {
+	var keys [][]byte
+	var target *Shard
+	for i := 0; len(keys) < n; i++ {
+		k := []byte(fmt.Sprintf("k%d", i))
+		sh := s.shardFor(k)
+		if target == nil {
+			target = sh
+		}
+		if sh == target {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
 func TestTruncatedWalRecovery(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 	s, _ := New(path)
-	s.Put([]byte("a"), []byte("1"))
-	s.Put([]byte("b"), []byte("2"))
-	s.Put([]byte("c"), []byte("3"))
+	keys := sameShardKeys(s, 3)
+	s.Put(keys[0], []byte("1"))
+	s.Put(keys[1], []byte("2"))
+	s.Put(keys[2], []byte("3"))
+	walPath := s.shardFor(keys[0]).path
 	s.Close()
 
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(walPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, data[:len(data)-5], 0644); err != nil {
+	if err := os.WriteFile(walPath, data[:len(data)-5], 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -83,7 +101,7 @@ func TestTruncatedWalRecovery(t *testing.T) {
 		t.Fatalf("reopen on truncated wal: %v", err)
 	}
 	defer s2.Close()
-	if v, err := s2.Get([]byte("a")); err != nil || string(v) != "1" {
+	if v, err := s2.Get(keys[0]); err != nil || string(v) != "1" {
 		t.Fatalf("clean prefix not recovered")
 	}
 }
@@ -91,14 +109,16 @@ func TestTruncatedWalRecovery(t *testing.T) {
 func TestCorruptWalChecksum(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 	s, _ := New(path)
-	s.Put([]byte("a"), []byte("1"))
-	s.Put([]byte("b"), []byte("2"))
-	s.Put([]byte("c"), []byte("3"))
+	keys := sameShardKeys(s, 3)
+	s.Put(keys[0], []byte("1"))
+	s.Put(keys[1], []byte("2"))
+	s.Put(keys[2], []byte("3"))
+	walPath := s.shardFor(keys[0]).path
 	s.Close()
 
-	data, _ := os.ReadFile(path)
-	data[23] ^= 0xFF
-	os.WriteFile(path, data, 0644)
+	data, _ := os.ReadFile(walPath)
+	data[17+len(keys[0])+1] ^= 0xFF
+	os.WriteFile(walPath, data, 0644)
 
 	if _, err := New(path); err == nil {
 		t.Fatal("mid-log corruption must return an error")

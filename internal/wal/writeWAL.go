@@ -6,21 +6,14 @@ import (
 	"hash/crc32"
 	"os"
 	"sync"
-	"time"
 )
 
-const (
-	syncInterval = 10 * time.Millisecond
-	maxBuffer    = 64 * 1024
-)
+const maxBuffer = 64 * 1024
 
 type WAL struct {
 	mu   sync.Mutex
 	file *os.File
 	buf  []byte
-	stop chan struct{}
-	done chan struct{}
-	once sync.Once
 }
 
 func Open(filename string) (*WAL, error) {
@@ -28,28 +21,7 @@ func Open(filename string) (*WAL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to open WAL file: %w", err)
 	}
-	w := &WAL{
-		file: f,
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
-	}
-	go w.syncLoop()
-	return w, nil
-}
-
-func (w *WAL) syncLoop() {
-	ticker := time.NewTicker(syncInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			_ = w.Sync()
-		case <-w.stop:
-			_ = w.Sync()
-			close(w.done)
-			return
-		}
-	}
+	return &WAL{file: f}, nil
 }
 
 func (w *WAL) AppendRecord(seq uint64, key, value []byte, op byte) error {
@@ -90,7 +62,13 @@ func (w *WAL) Sync() error {
 	return w.flushLocked()
 }
 
-func (w *WAL) flushLocked() error {
+func (w *WAL) Flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writeLocked()
+}
+
+func (w *WAL) writeLocked() error {
 	if len(w.buf) == 0 {
 		return nil
 	}
@@ -98,6 +76,16 @@ func (w *WAL) flushLocked() error {
 		return fmt.Errorf("failed to write data to WAL: %w", err)
 	}
 	w.buf = w.buf[:0]
+	return nil
+}
+
+func (w *WAL) flushLocked() error {
+	if w.file == nil {
+		return nil
+	}
+	if err := w.writeLocked(); err != nil {
+		return err
+	}
 	return w.file.Sync()
 }
 
@@ -112,15 +100,17 @@ func (w *WAL) Reset() error {
 }
 
 func (w *WAL) Close() error {
-	w.once.Do(func() { close(w.stop) })
-	<-w.done
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
 	if w.file == nil {
 		return nil
 	}
-	err := w.file.Close()
+	err := w.flushLocked()
+	cerr := w.file.Close()
 	w.file = nil
-	return err
+	if err != nil {
+		return err
+	}
+	return cerr
 }

@@ -4,18 +4,26 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/NAbinav/LitoDB/internal/memtable"
 	"github.com/NAbinav/LitoDB/internal/sstable"
 	"github.com/NAbinav/LitoDB/internal/wal"
 )
 
-const memTableSize = 4 << 20
+const (
+	memTableSize = 4 << 20
+	numShards    = 16
+	syncInterval = 10 * time.Millisecond
+)
 
 const (
 	MaxKeySize   = 64 << 10
@@ -41,6 +49,15 @@ func checkKey(key []byte) error {
 }
 
 type Store struct {
+	shards    []*Shard
+	dir       string
+	stop      chan struct{}
+	done      chan struct{}
+	closeOnce sync.Once
+	started   bool
+}
+
+type Shard struct {
 	mu       sync.RWMutex
 	closed   bool
 	memTable *memtable.MemTable
@@ -57,30 +74,83 @@ func New(path string) (*Store, error) {
 }
 
 func newStore(path string, memSize int) (*Store, error) {
+	s := &Store{
+		shards: make([]*Shard, numShards),
+		dir:    filepath.Dir(path),
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+	}
+	for i := range s.shards {
+		sh, err := newShard(shardPath(path, i), memSize)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		s.shards[i] = sh
+	}
+	s.started = true
+	go s.syncLoop()
+	return s, nil
+}
+
+func (s *Store) syncLoop() {
+	defer close(s.done)
+	dirFd, err := os.Open(s.dir)
+	if err == nil {
+		defer dirFd.Close()
+	}
+	ticker := time.NewTicker(syncInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-ticker.C:
+			for _, sh := range s.shards {
+				_ = sh.wal.Flush()
+			}
+			synced := dirFd != nil && unix.Syncfs(int(dirFd.Fd())) == nil
+			if !synced {
+				for _, sh := range s.shards {
+					_ = sh.wal.Sync()
+				}
+			}
+		}
+	}
+}
+
+func shardPath(path string, i int) string {
+	base := filepath.Base(path)
+	ext := filepath.Ext(base)
+	prefix := strings.TrimSuffix(base, ext)
+	return filepath.Join(filepath.Dir(path), fmt.Sprintf("%s-s%02d%s", prefix, i, ext))
+}
+
+func newShard(path string, memSize int) (*Shard, error) {
 	w, err := wal.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	base := filepath.Base(path)
-	s := &Store{
+	sh := &Shard{
 		memTable: memtable.New(memSize),
 		dir:      filepath.Dir(path),
 		prefix:   strings.TrimSuffix(base, filepath.Ext(base)),
 		wal:      w,
 		path:     path,
 	}
-	flushedSeq, err := s.loadSSTables()
+	flushedSeq, err := sh.loadSSTables()
 	if err == nil {
-		err = s.replay(flushedSeq)
+		err = sh.replay(flushedSeq)
 	}
 	if err != nil {
-		s.Close()
+		sh.Close()
 		return nil, err
 	}
-	return s, nil
+	return sh, nil
 }
 
-func (s *Store) Close() error {
+func (s *Shard) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -94,7 +164,7 @@ func (s *Store) Close() error {
 	return errors.Join(errs...)
 }
 
-func (s *Store) Put(key, value []byte) error {
+func (s *Shard) Put(key, value []byte) error {
 	if err := checkKey(key); err != nil {
 		return err
 	}
@@ -119,7 +189,7 @@ func (s *Store) Put(key, value []byte) error {
 	return nil
 }
 
-func (s *Store) Get(key []byte) ([]byte, error) {
+func (s *Shard) Get(key []byte) ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
@@ -128,7 +198,7 @@ func (s *Store) Get(key []byte) ([]byte, error) {
 	return s.lookup(key)
 }
 
-func (s *Store) lookup(key []byte) ([]byte, error) {
+func (s *Shard) lookup(key []byte) ([]byte, error) {
 	if v, ok := s.memTable.Get(key); ok {
 		return bytes.Clone(v), nil
 	}
@@ -149,7 +219,7 @@ func (s *Store) lookup(key []byte) ([]byte, error) {
 	return nil, ErrNotFound
 }
 
-func (s *Store) Delete(key []byte) error {
+func (s *Shard) Delete(key []byte) error {
 	if err := checkKey(key); err != nil {
 		return err
 	}
@@ -171,7 +241,7 @@ func (s *Store) Delete(key []byte) error {
 	return nil
 }
 
-func (s *Store) Exists(key []byte) (bool, error) {
+func (s *Shard) Exists(key []byte) (bool, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
@@ -184,7 +254,7 @@ func (s *Store) Exists(key []byte) (bool, error) {
 	return err == nil, err
 }
 
-func (s *Store) flush() error {
+func (s *Shard) flush() error {
 	if s.memTable.Empty() {
 		return nil
 	}
@@ -198,7 +268,7 @@ func (s *Store) flush() error {
 	return s.wal.Reset()
 }
 
-func (s *Store) loadSSTables() (uint64, error) {
+func (s *Shard) loadSSTables() (uint64, error) {
 	paths, err := filepath.Glob(filepath.Join(s.dir, s.prefix+"-*.sst"))
 	if err != nil {
 		return 0, err
@@ -221,7 +291,7 @@ func (s *Store) loadSSTables() (uint64, error) {
 	return maxSeq, nil
 }
 
-func (s *Store) apply(key, value []byte, op byte) {
+func (s *Shard) apply(key, value []byte, op byte) {
 	if op == wal.OpDelete {
 		s.memTable.Delete(key)
 	} else {
@@ -229,7 +299,7 @@ func (s *Store) apply(key, value []byte, op byte) {
 	}
 }
 
-func (s *Store) replay(flushedSeq uint64) error {
+func (s *Shard) replay(flushedSeq uint64) error {
 	s.seq = flushedSeq
 	return s.wal.Recover(func(rec wal.Record) error {
 		// records at or below flushedSeq are already in an SSTable
@@ -239,4 +309,43 @@ func (s *Store) replay(flushedSeq uint64) error {
 		}
 		return nil
 	})
+}
+
+func (s *Store) Close() error {
+	if s.started {
+		s.closeOnce.Do(func() { close(s.stop) })
+		<-s.done
+	}
+	var errs []error
+	for _, sh := range s.shards {
+		if sh != nil {
+			errs = append(errs, sh.Close())
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Store) Put(key, value []byte) error {
+	return s.shardFor(key).Put(key, value)
+}
+
+func (s *Store) Get(key []byte) ([]byte, error) {
+	return s.shardFor(key).Get(key)
+}
+
+func (s *Store) Delete(key []byte) error {
+	return s.shardFor(key).Delete(key)
+}
+
+func (s *Store) Exists(key []byte) (bool, error) {
+	return s.shardFor(key).Exists(key)
+}
+
+func (s *Store) shardFor(key []byte) *Shard {
+	var h uint32 = 2166136261
+	for _, b := range key {
+		h ^= uint32(b)
+		h *= 16777619
+	}
+	return s.shards[h%uint32(len(s.shards))]
 }

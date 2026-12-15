@@ -9,6 +9,15 @@ import (
 	"testing"
 )
 
+func flushAll(s *Store) error {
+	for _, sh := range s.shards {
+		if err := sh.flush(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func TestModelAcrossFlushAndRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "wal.log")
 	const memSize = 4 << 10
@@ -79,7 +88,11 @@ func TestModelAcrossFlushAndRestart(t *testing.T) {
 		}
 	}
 	verify(-1)
-	if len(s.sstables) == 0 {
+	totalSSTables := 0
+	for _, sh := range s.shards {
+		totalSSTables += len(sh.sstables)
+	}
+	if totalSSTables == 0 {
 		t.Fatal("test never flushed; memtable too large for the workload")
 	}
 	reopen()
@@ -96,30 +109,42 @@ func TestCrashBetweenFlushAndWALReset(t *testing.T) {
 	s.Put([]byte("a"), []byte("1"))
 	s.Put([]byte("a"), []byte("2"))
 	s.Delete([]byte("z"))
-	if err := s.wal.Sync(); err != nil {
-		t.Fatalf("Sync: %v", err)
+	for _, sh := range s.shards {
+		if err := sh.wal.Sync(); err != nil {
+			t.Fatalf("Sync: %v", err)
+		}
 	}
-	stale, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	stale := make(map[string][]byte, len(s.shards))
+	for _, sh := range s.shards {
+		b, err := os.ReadFile(sh.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale[sh.path] = b
 	}
-	if err := s.flush(); err != nil {
+	if err := flushAll(s); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	if st, _ := os.Stat(path); st.Size() != 0 {
-		t.Fatalf("wal size after flush = %d, want 0", st.Size())
+	for _, sh := range s.shards {
+		if st, _ := os.Stat(sh.path); st.Size() != 0 {
+			t.Fatalf("wal size after flush = %d, want 0", st.Size())
+		}
 	}
 	s.Close()
-	if err := os.WriteFile(path, stale, 0644); err != nil {
-		t.Fatal(err)
+	for p, b := range stale {
+		if err := os.WriteFile(p, b, 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	s2, err := New(path)
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
-	if !s2.memTable.Empty() {
-		t.Fatal("stale WAL records were replayed into the memtable")
+	for _, sh := range s2.shards {
+		if !sh.memTable.Empty() {
+			t.Fatal("stale WAL records were replayed into the memtable")
+		}
 	}
 	if v, err := s2.Get([]byte("a")); err != nil || string(v) != "2" {
 		t.Fatalf("a = %q, %v; want 2", v, err)

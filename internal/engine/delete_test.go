@@ -16,7 +16,9 @@ func TestDeleteAcrossFlush(t *testing.T) {
 	defer s.Close()
 
 	s.Put([]byte("k"), []byte("v"))
-	s.flush()
+	if err := flushAll(s); err != nil {
+		t.Fatal(err)
+	}
 
 	s.Delete([]byte("k"))
 
